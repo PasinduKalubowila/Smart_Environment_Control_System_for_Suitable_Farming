@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ginger Plant Monitor — Remote Dashboard</title>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+<style>
+  :root {
+    --bg: #0e0f13;
+    --card: #1a1c22;
+    --accent: #17a2b8;
+    --accent2: #667eea;
+    --text: #f1f3f5;
+    --muted: #8a92a0;
+    --on: #2ecc71;
+    --off-bg: #2a2d35;
+    --warn: #e74c3c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    background: radial-gradient(circle at top, #14161c, var(--bg));
+    color: var(--text);
+    padding: 24px 16px 60px;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  header { text-align: center; margin-bottom: 20px; }
+  header h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 0.85rem; }
+  .pill-row { display: flex; justify-content: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .pill {
+    font-size: 0.75rem; padding: 4px 10px; border-radius: 999px;
+    background: var(--off-bg); color: var(--muted);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .pill.bad { color: var(--warn); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .dot.ok { background: var(--on); }
+
+  .section-title { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 26px 0 10px; }
+
+  .sensor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px,1fr)); gap: 12px; }
+  .sensor-card { background: var(--card); border-radius: 14px; padding: 16px; text-align: center; box-shadow: 0 4px 16px rgba(0,0,0,0.25); }
+  .sensor-card .label { color: var(--muted); font-size: 0.75rem; margin-bottom: 6px; }
+  .sensor-card .value { font-size: 1.6rem; font-weight: 700; }
+  .sensor-card .value.warn { color: var(--warn); }
+
+  .device-card {
+    background: var(--card); border-radius: 16px; padding: 18px 20px; margin-bottom: 12px;
+    display: flex; align-items: center; justify-content: space-between;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+  }
+  .device-info { display: flex; flex-direction: column; gap: 4px; }
+  .device-name { font-weight: 600; font-size: 1rem; }
+  .mode-badge { font-size: 0.7rem; color: var(--muted); width: fit-content; padding: 2px 8px; border-radius: 6px; background: var(--off-bg); }
+  .mode-badge.manual { color: var(--accent2); }
+
+  .controls { display: flex; align-items: center; gap: 10px; }
+  .status-text { font-size: 0.75rem; font-weight: 700; min-width: 50px; text-align: center; }
+  .status-text.on { color: var(--on); }
+  .status-text.off { color: var(--muted); }
+  .status-text.sending { color: var(--accent2); }
+
+  .auto-btn {
+    background: var(--off-bg); color: var(--text); border: 1px solid transparent;
+    border-radius: 8px; padding: 6px 10px; font-size: 0.75rem; cursor: pointer;
+  }
+  .auto-btn:hover { border-color: var(--accent); }
+  .auto-btn.active { background: var(--accent); color: #fff; cursor: default; }
+
+  .switch { position: relative; width: 54px; height: 30px; cursor: pointer; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: var(--off-bg); border-radius: 30px; transition: 0.25s; }
+  .slider::before { content: ""; position: absolute; height: 24px; width: 24px; left: 3px; top: 3px; background: white; border-radius: 50%; transition: 0.25s; }
+  input:checked + .slider { background: var(--accent); }
+  input:checked + .slider::before { transform: translateX(24px); }
+
+  footer { text-align: center; color: var(--muted); font-size: 0.7rem; margin-top: 30px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🌱 Ginger Plant Monitor</h1>
+    <div class="sub">Remote control &amp; live sensor data</div>
+    <div class="pill-row">
+      <div class="pill"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
+      <div class="pill"><span class="dot" id="dhtDot"></span><span id="dhtText">DHT22</span></div>
+      <div class="pill" id="updatedPill">Waiting for data…</div>
+    </div>
+  </header>
+
+  <div class="section-title">Sensors</div>
+  <div class="sensor-grid">
+    <div class="sensor-card"><div class="label">Temperature</div><div class="value" id="tempVal">--</div></div>
+    <div class="sensor-card"><div class="label">Humidity</div><div class="value" id="humVal">--</div></div>
+    <div class="sensor-card"><div class="label">Soil Moisture</div><div class="value" id="soilVal">--</div></div>
+    <div class="sensor-card"><div class="label">Light</div><div class="value" id="lightVal">--</div></div>
+  </div>
+
+  <div class="section-title">Devices</div>
+  <div id="deviceList"></div>
+
+  <footer>Connected to Firebase RTDB · data-monitoring-509a1</footer>
+</div>
+
+<script>
+  // Must match USE_AUTH in the ESP32 code
+  const USE_AUTH = false;
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyAbvw_jK1h0_wnHOs5YC5vjUFE-vNqnUvE",
+    databaseURL: "https://data-monitoring-509a1-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "data-monitoring-509a1"
+  };
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.database();
+
+  const OFFLINE_AFTER_MS = 90000;   // ESP32 pushes every 30 s
+
+  const devices = [
+    { key: "fan",        name: "Fan" },
+    { key: "pump",       name: "Water Pump" },
+    { key: "humidifier", name: "Humidifier" },
+    { key: "light",      name: "Grow Light" }
+  ];
+
+  // pending[key] = { want: bool, until: timestamp }  (waiting for ESP32 to apply)
+  const pending = {};
+  let lastSensors = null;
+
+  // ----- Build device cards -----
+  const listEl = document.getElementById("deviceList");
+  devices.forEach(d => {
+    const card = document.createElement("div");
+    card.className = "device-card";
+    card.innerHTML = `
+      <div class="device-info">
+        <div class="device-name">${d.name}</div>
+        <div class="mode-badge" id="mode-${d.key}">AUTO</div>
+      </div>
+      <div class="controls">
+        <span class="status-text off" id="status-${d.key}">OFF</span>
+        <button class="auto-btn active" id="auto-${d.key}">Auto</button>
+        <label class="switch">
+          <input type="checkbox" id="switch-${d.key}">
+          <span class="slider"></span>
+        </label>
+      </div>
+    `;
+    listEl.appendChild(card);
+
+    // Switch -> /commands/<key> = true|false  (ESP32 applies it, switches to manual, then deletes it)
+    document.getElementById(`switch-${d.key}`).addEventListener("change", (e) => {
+      const want = e.target.checked;
+      pending[d.key] = { want, until: Date.now() + 8000 };
+      const st = document.getElementById(`status-${d.key}`);
+      st.textContent = "sending…";
+      st.className = "status-text sending";
+      db.ref("commands/" + d.key).set(want).catch(err => {
+        console.error("Command failed:", err);
+        delete pending[d.key];
+        alert("Could not send command: " + err.message);
+      });
+    });
+
+    // Auto button -> /commands/<key>_mode = "auto"
+    document.getElementById(`auto-${d.key}`).addEventListener("click", () => {
+      db.ref("commands/" + d.key + "_mode").set("auto").catch(err => {
+        console.error("Mode command failed:", err);
+        alert("Could not send command: " + err.message);
+      });
+    });
+  });
+
+  function startListeners() {
+    // ----- Connection indicator -----
+    db.ref(".info/connected").on("value", snap => {
+      const ok = snap.val() === true;
+      document.getElementById("connDot").classList.toggle("ok", ok);
+      document.getElementById("connText").textContent = ok ? "Firebase connected" : "Firebase offline";
+    });
+
+    // ----- Device state -----
+    db.ref("devices").on("value", snap => {
+      const data = snap.val() || {};
+      devices.forEach(d => {
+        const dev = data[d.key];
+        if (!dev) return;
+        const isOn = (dev.state === true || dev.state === "true");
+        const p = pending[d.key];
+
+        if (p && Date.now() < p.until && isOn !== p.want) {
+          return; // still waiting for the ESP32 to apply the command
+        }
+        delete pending[d.key];
+
+        document.getElementById(`switch-${d.key}`).checked = isOn;
+        const statusEl = document.getElementById(`status-${d.key}`);
+        statusEl.textContent = isOn ? "ON" : "OFF";
+        statusEl.className = "status-text " + (isOn ? "on" : "off");
+
+        const isAuto = (dev.mode || "auto") === "auto";
+        const modeEl = document.getElementById(`mode-${d.key}`);
+        modeEl.textContent = isAuto ? "AUTO" : "MANUAL";
+        modeEl.className = "mode-badge " + (isAuto ? "" : "manual");
+        document.getElementById(`auto-${d.key}`).classList.toggle("active", isAuto);
+      });
+    }, err => console.error("devices listener:", err));
+
+    // ----- Sensors -----
+    db.ref("sensors").on("value", snap => {
+      const s = snap.val();
+      if (!s) return;
+      lastSensors = s;
+      renderSensors();
+    }, err => console.error("sensors listener:", err));
+  }
+
+  function renderSensors() {
+    const s = lastSensors;
+    if (!s) return;
+
+    const temp = parseFloat(s.temperature);
+    const hum  = parseFloat(s.humidity);
+    document.getElementById("tempVal").textContent  = isNaN(temp) ? "--" : `${temp.toFixed(1)}°C`;
+    document.getElementById("humVal").textContent   = isNaN(hum)  ? "--" : `${Math.round(hum)}%`;
+    document.getElementById("soilVal").textContent  = `${s.soil_moisture_percent ?? "--"}%`;
+    document.getElementById("lightVal").textContent = s.light_status ?? "--";
+
+    const dhtOk = !!s.dht_ok;
+    document.getElementById("dhtDot").classList.toggle("ok", dhtOk);
+    document.getElementById("dhtText").textContent = dhtOk ? "DHT22 OK" : "DHT22 error";
+    document.getElementById("tempVal").classList.toggle("warn", !dhtOk);
+    document.getElementById("humVal").classList.toggle("warn", !dhtOk);
+
+    const pill = document.getElementById("updatedPill");
+    if (typeof s.updated_at === "number") {
+      const age = Date.now() - s.updated_at;
+      if (age > OFFLINE_AFTER_MS) {
+        pill.textContent = `⚠ ESP32 offline (last seen ${Math.max(1, Math.round(age / 60000))} min ago)`;
+        pill.classList.add("bad");
+      } else {
+        pill.textContent = "Updated " + new Date(s.updated_at).toLocaleTimeString();
+        pill.classList.remove("bad");
+      }
+    } else {
+      pill.textContent = "Updated " + new Date().toLocaleTimeString();
+    }
+  }
+
+  // Re-check "offline" even when no new data arrives
+  setInterval(renderSensors, 10000);
+
+  if (USE_AUTH) {
+    firebase.auth().signInAnonymously()
+      .then(startListeners)
+      .catch(err => {
+        console.error("Auth failed:", err);
+        document.getElementById("connText").textContent = "Auth failed";
+      });
+  } else {
+    startListeners();
+  }
+</script>
+</body>
+</html>
