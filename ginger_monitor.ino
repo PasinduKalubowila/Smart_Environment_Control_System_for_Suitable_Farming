@@ -11,8 +11,8 @@
 // ==========================================
 //   WIFI CREDENTIALS
 // ==========================================
-const char* ssid     = "Kalubowila Fiber";
-const char* password = "Kalubowila@1234";
+const char* ssid     = "xxxxx";
+const char* password = "xxxxxx";
 
 // ==========================================
 //   FIREBASE CONFIG
