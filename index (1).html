@@ -42,6 +42,13 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
   .dot.ok { background: var(--on); }
 
+  .lock-btn {
+    font-family: inherit; font-size: 0.75rem; padding: 4px 12px; border-radius: 999px;
+    background: var(--off-bg); color: var(--text); border: 1px solid transparent; cursor: pointer;
+  }
+  .lock-btn:hover { border-color: var(--accent); }
+  .lock-btn.unlocked { color: var(--on); }
+
   .section-title { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 26px 0 10px; }
 
   .sensor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px,1fr)); gap: 12px; }
@@ -55,6 +62,8 @@
     display: flex; align-items: center; justify-content: space-between;
     box-shadow: 0 4px 16px rgba(0,0,0,0.25);
   }
+  .device-card.locked .auto-btn,
+  .device-card.locked .switch { opacity: 0.5; }
   .device-info { display: flex; flex-direction: column; gap: 4px; }
   .device-name { font-weight: 600; font-size: 1rem; }
   .mode-badge { font-size: 0.7rem; color: var(--muted); width: fit-content; padding: 2px 8px; border-radius: 6px; background: var(--off-bg); }
@@ -80,6 +89,32 @@
   input:checked + .slider { background: var(--accent); }
   input:checked + .slider::before { transform: translateX(24px); }
 
+  /* PIN dialog */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+    display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal {
+    background: var(--card); border-radius: 16px; padding: 22px;
+    width: 100%; max-width: 320px; text-align: center;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+  }
+  .modal h2 { margin: 0 0 6px; font-size: 1.1rem; }
+  .modal p { margin: 0 0 14px; color: var(--muted); font-size: 0.8rem; }
+  .modal input {
+    width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--off-bg);
+    background: var(--bg); color: var(--text); font-size: 1.1rem; text-align: center; letter-spacing: 0.3em;
+  }
+  .modal input:focus { outline: none; border-color: var(--accent); }
+  .modal .err { color: var(--warn); font-size: 0.75rem; min-height: 1em; margin-top: 8px; }
+  .modal-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .modal-actions button {
+    flex: 1; padding: 9px; border: none; border-radius: 8px; cursor: pointer; font-size: 0.85rem; font-family: inherit;
+  }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-ghost { background: var(--off-bg); color: var(--text); }
+
   footer { text-align: center; color: var(--muted); font-size: 0.7rem; margin-top: 30px; }
 </style>
 </head>
@@ -92,6 +127,7 @@
       <div class="pill"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
       <div class="pill"><span class="dot" id="dhtDot"></span><span id="dhtText">DHT22</span></div>
       <div class="pill" id="updatedPill">Waiting for data…</div>
+      <button class="lock-btn" id="lockBtn" type="button">🔒 Controls locked</button>
     </div>
   </header>
 
@@ -109,9 +145,26 @@
   <footer>Connected to Firebase RTDB · data-monitoring-509a1</footer>
 </div>
 
+<!-- PIN dialog -->
+<div class="modal-backdrop" id="pinModal">
+  <div class="modal">
+    <h2>🔒 Enter PIN</h2>
+    <p>Enter the PIN to control the devices.</p>
+    <input type="password" id="pinInput" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="••••">
+    <div class="err" id="pinErr"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-ghost" id="pinCancel">Cancel</button>
+      <button type="button" class="btn-primary" id="pinOk">Unlock</button>
+    </div>
+  </div>
+</div>
+
 <script>
   // Must match USE_AUTH in the ESP32 code
   const USE_AUTH = false;
+
+  // PIN needed to switch devices or change mode (sensor data stays visible to everyone)
+  const CONTROL_PIN = "2005";
 
   const firebaseConfig = {
     apiKey: "AIzaSyAbvw_jK1h0_wnHOs5YC5vjUFE-vNqnUvE",
@@ -134,11 +187,62 @@
   const pending = {};
   let lastSensors = null;
 
+  // ----- PIN lock -----
+  let unlocked = false;
+  try { unlocked = sessionStorage.getItem("ctrlUnlocked") === "1"; } catch (e) {}
+
+  const lockBtn  = document.getElementById("lockBtn");
+  const pinModal = document.getElementById("pinModal");
+  const pinInput = document.getElementById("pinInput");
+  const pinErr   = document.getElementById("pinErr");
+
+  function updateLockUI() {
+    lockBtn.textContent = unlocked ? "🔓 Controls unlocked (tap to lock)" : "🔒 Controls locked";
+    lockBtn.classList.toggle("unlocked", unlocked);
+    document.querySelectorAll(".device-card").forEach(c => c.classList.toggle("locked", !unlocked));
+  }
+
+  function openPin() {
+    pinInput.value = "";
+    pinErr.textContent = "";
+    pinModal.classList.add("show");
+    setTimeout(() => pinInput.focus(), 50);
+  }
+
+  function closePin() {
+    pinModal.classList.remove("show");
+  }
+
+  function submitPin() {
+    if (pinInput.value === CONTROL_PIN) {
+      unlocked = true;
+      try { sessionStorage.setItem("ctrlUnlocked", "1"); } catch (e) {}
+      closePin();
+      updateLockUI();
+    } else {
+      pinErr.textContent = "Wrong PIN";
+      pinInput.value = "";
+      pinInput.focus();
+    }
+  }
+
+  function lockAgain() {
+    unlocked = false;
+    try { sessionStorage.removeItem("ctrlUnlocked"); } catch (e) {}
+    updateLockUI();
+  }
+
+  lockBtn.addEventListener("click", () => { unlocked ? lockAgain() : openPin(); });
+  document.getElementById("pinOk").addEventListener("click", submitPin);
+  document.getElementById("pinCancel").addEventListener("click", closePin);
+  pinInput.addEventListener("keydown", e => { if (e.key === "Enter") submitPin(); });
+  pinModal.addEventListener("click", e => { if (e.target === pinModal) closePin(); });
+
   // ----- Build device cards -----
   const listEl = document.getElementById("deviceList");
   devices.forEach(d => {
     const card = document.createElement("div");
-    card.className = "device-card";
+    card.className = "device-card locked";
     card.innerHTML = `
       <div class="device-info">
         <div class="device-name">${d.name}</div>
@@ -158,6 +262,13 @@
     // Switch -> /commands/<key> = true|false  (ESP32 applies it, switches to manual, then deletes it)
     document.getElementById(`switch-${d.key}`).addEventListener("change", (e) => {
       const want = e.target.checked;
+
+      if (!unlocked) {          // locked: undo the toggle and ask for the PIN
+        e.target.checked = !want;
+        openPin();
+        return;
+      }
+
       pending[d.key] = { want, until: Date.now() + 8000 };
       const st = document.getElementById(`status-${d.key}`);
       st.textContent = "sending…";
@@ -171,12 +282,16 @@
 
     // Auto button -> /commands/<key>_mode = "auto"
     document.getElementById(`auto-${d.key}`).addEventListener("click", () => {
+      if (!unlocked) { openPin(); return; }
+
       db.ref("commands/" + d.key + "_mode").set("auto").catch(err => {
         console.error("Mode command failed:", err);
         alert("Could not send command: " + err.message);
       });
     });
   });
+
+  updateLockUI();
 
   function startListeners() {
     // ----- Connection indicator -----
